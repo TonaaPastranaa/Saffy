@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Planeador de Viajes</title>
+<link rel="manifest" href="./manifest.json" />
+<meta name="theme-color" content="#1C3D4F" />
+<link rel="apple-touch-icon" href="./icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<style>html,body,#root{margin:0;padding:0;min-height:100%;}</style>
+
+<script>
+  // Cambiá esto por la URL de tu función serverless (ver api/plan.js incluido).
+  // Nunca pongas tu API key de Anthropic directamente en este archivo: se vería
+  // en el navegador de cualquiera que visite la app.
+  window.API_ENDPOINT = "/api/plan";
+</script>
+
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18",
+    "react-dom/client": "https://esm.sh/react-dom@18/client",
+    "lucide-react": "https://esm.sh/lucide-react@0.383.0?deps=react@18"
+  }
+}
+</script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-type="module" data-presets="react">
+import React, { useState } from "react";
+import ReactDOM from "react-dom/client";
+import {
+  Plane, MapPin, Sparkles, Luggage, Compass, Loader2, AlertCircle, ScanLine,
+  Armchair, DoorOpen, Clock3, Plus, X, Stamp, CloudSun, CalendarRange,
+  Building2, Home, Users, Wallet, Moon,
+} from "lucide-react";
+
+const API_ENDPOINT = window.API_ENDPOINT;
+
+
+const C = {
+  paper: "#F2EDE1",
+  paperDark: "#E7DEC7",
+  card: "#FBF8F0",
+  navy: "#1C3D4F",
+  navyDark: "#12262F",
+  red: "#BC3B3B",
+  mustard: "#D6A419",
+  green: "#3F6B4A",
+  ink: "#262420",
+  inkSoft: "#5B554A",
+  line: "#B9AD8F",
+};
+
+const PACKING_TIPS = [
+  { tag: "LÍQUIDOS", text: "Envases de máx. 100 ml dentro de una bolsa transparente de 1 litro." },
+  { tag: "ROPA", text: "Enrollá las prendas en vez de doblarlas: ocupan menos espacio y arrugan menos." },
+  { tag: "DOCUMENTOS", text: "Llevá una foto y una copia física del pasaporte, separadas del original." },
+  { tag: "PESO", text: "Pesá la maleta en casa. Las low-cost suelen cobrar extra desde los 10 kg." },
+  { tag: "ESENCIALES", text: "En el equipaje de mano: cargador, cambio de ropa y medicamentos." },
+  { tag: "ADAPTADOR", text: "Revisá el tipo de enchufe y el voltaje del país destino antes de salir." },
+];
+
+const BOARDING_PARTS = [
+  { icon: Compass, label: "Origen → Destino", text: "Los códigos de 3 letras son aeropuertos (ej. EZE, MAD, JFK)." },
+  { icon: DoorOpen, label: "Puerta (Gate)", text: "Puede cambiar el día del vuelo. Confirmá en las pantallas del aeropuerto." },
+  { icon: Armchair, label: "Asiento", text: "La letra indica ventana, medio o pasillo." },
+  { icon: Clock3, label: "Hora de embarque", text: "Es antes de la salida. Presentate en la puerta a esa hora." },
+  { icon: ScanLine, label: "Código de barras / QR", text: "Tu ticket digital: lo escanean en seguridad y en la puerta." },
+];
+
+const VISA_STYLES = {
+  si: { bg: "#FBEAEA", border: C.red, color: C.red, label: "Necesitás visa" },
+  no: { bg: "#EAF2EB", border: C.green, color: C.green, label: "No necesitás visa" },
+  depende: { bg: "#FCF3DE", border: C.mustard, color: "#8A6A0E", label: "Depende del caso" },
+};
+
+const ALOJAMIENTO_OPCIONES = [
+  { id: "cualquiera", label: "Cualquiera", icon: Wallet },
+  { id: "hotel", label: "Hotel", icon: Building2 },
+  { id: "airbnb", label: "Airbnb / alquiler", icon: Home },
+];
+
+function parseModelJSON(text) {
+  const clean = text.replace(/```json|```/g, "").trim();
+  const start = clean.indexOf("{");
+  const end = clean.lastIndexOf("}");
+  return JSON.parse(clean.slice(start, end + 1));
+}
+
+function num(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+async function pedirDestino({ destino, noches, viajeros, alojamiento, pasaporte, fechaInicio, fechaFin }) {
+  const rango =
+    fechaInicio && fechaFin
+      ? `del ${fechaInicio} al ${fechaFin}`
+      : "sin fechas específicas (asumí el clima típico de la época actual del año)";
+  const alojamientoTexto =
+    alojamiento === "hotel" ? "prefiere hotel" : alojamiento === "airbnb" ? "prefiere Airbnb o alquiler tipo apartamento" : "sin preferencia entre hotel o Airbnb";
+
+  const prompt = `Actuá como agente de viajes experto para viajeros primerizos. Datos del viaje:
+- Nacionalidad del pasaporte del viajero: ${pasaporte?.trim() || "no especificada"}
+- Destino: ${destino}
+- Fechas: ${rango}
+- Noches en este destino: ${noches}
+- Viajeros: ${viajeros}
+- Hospedaje: ${alojamientoTexto}
+
+Respondé ÚNICAMENTE con JSON válido, sin texto adicional ni backticks, con esta forma EXACTA (todos los montos en USD, solo números sin símbolos):
+{"destino_formateado":"Ciudad, País","visa":{"estado":"si"|"no"|"depende","resumen":"..."},"clima":{"resumen":"...","temperatura_aprox":"...","recomendacion_equipaje":"..."},"hospedaje":{"tipo_recomendado":"hotel"|"airbnb","zona_recomendada":"...","alojamiento_noche_min":0,"alojamiento_noche_max":0},"presupuesto":{"comida_dia":0,"actividades_total":0,"total_estimado":0},"imprescindibles":[{"nombre":"...","descripcion":"..."}],"locales":[{"nombre":"...","descripcion":"..."}]}
+"imprescindibles" y "locales" con exactamente 5 items cada uno, descripciones entre 8 y 13 palabras. "visa.resumen" debe aclarar en pocas palabras que es orientativo y hay que confirmar con la embajada/consulado oficial. "zona_recomendada" en 10-15 palabras según el tipo de hospedaje. "presupuesto.total_estimado" es el costo total estimado de alojamiento + comida + actividades para esas noches y viajeros (sin incluir vuelos internacionales).`;
+
+  const response = await fetch(API_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt }),
+  });
+  const data = await response.json();
+  const text = (data.content || []).map((b) => b.text || "").join("\n");
+  const parsed = parseModelJSON(text);
+  if (!parsed.imprescindibles || !parsed.locales || !parsed.visa || !parsed.clima || !parsed.presupuesto || !parsed.hospedaje) {
+    throw new Error("bad shape");
+  }
+  return { ...parsed, destino_original: destino, noches };
+}
+
+function TravelPlanner() {
+  const [pasaporte, setPasaporte] = useState("");
+  const [destinos, setDestinos] = useState([{ nombre: "", noches: 3 }]);
+  const [fechaInicio, setFechaInicio] = useState("");
+  const [fechaFin, setFechaFin] = useState("");
+  const [viajeros, setViajeros] = useState(1);
+  const [alojamiento, setAlojamiento] = useState("cualquiera");
+  const [presupuestoTotal, setPresupuestoTotal] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [resultados, setResultados] = useState(null);
+  const [activeTab, setActiveTab] = useState(0);
+
+  function actualizarDestino(i, campo, valor) {
+    setDestinos((prev) => prev.map((d, idx) => (idx === i ? { ...d, [campo]: valor } : d)));
+  }
+  function agregarDestino() {
+    if (destinos.length >= 5) return;
+    setDestinos((prev) => [...prev, { nombre: "", noches: 3 }]);
+  }
+  function quitarDestino(i) {
+    setDestinos((prev) => (prev.length === 1 ? prev : prev.filter((_, idx) => idx !== i)));
+  }
+
+  async function planear(e) {
+    e?.preventDefault();
+    const lista = destinos.filter((d) => d.nombre.trim());
+    if (lista.length === 0 || loading) return;
+    setLoading(true);
+    setError(null);
+    setResultados(null);
+    setActiveTab(0);
+    try {
+      const settled = await Promise.allSettled(
+        lista.map((d) =>
+          pedirDestino({
+            destino: d.nombre.trim(),
+            noches: num(d.noches, 1) || 1,
+            viajeros: num(viajeros, 1) || 1,
+            alojamiento,
+            pasaporte,
+            fechaInicio,
+            fechaFin,
+          })
+        )
+      );
+      const items = settled.map((r, i) =>
+        r.status === "fulfilled" ? r.value : { error: true, destino_original: lista[i].nombre }
+      );
+      const algunaOk = items.some((it) => !it.error);
+      if (!algunaOk) {
+        setError('No pudimos planear esos destinos. Probá escribirlos de otra forma (ej. "Lisboa, Portugal").');
+      } else {
+        setResultados(items);
+      }
+    } catch (err) {
+      setError("Algo salió mal armando tu itinerario. Probá de nuevo.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const activo = resultados?.[activeTab];
+  const totalViaje = resultados
+    ? resultados.filter((r) => !r.error).reduce((acc, r) => acc + num(r.presupuesto?.total_estimado), 0)
+    : 0;
+  const presupuestoNum = num(presupuestoTotal, null);
+  const tieneBudgetInput = presupuestoTotal !== "" && Number.isFinite(Number(presupuestoTotal));
+  const diferencia = tieneBudgetInput ? presupuestoNum - totalViaje : null;
+
+  return (
+    <div style={{ background: C.paper, minHeight: "100vh", color: C.ink }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500;9..144,600;9..144,700;9..144,900&family=Work+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+        .fr { font-family: 'Fraunces', serif; }
+        .ws { font-family: 'Work Sans', sans-serif; }
+        .mono { font-family: 'IBM Plex Mono', monospace; }
+        .ticket-notch { position: absolute; width: 26px; height: 26px; border-radius: 999px; background: ${C.paper}; left: 50%; transform: translateX(-50%); }
+        .stamp { transform: rotate(-8deg); }
+        input:focus, button:focus-visible, .tab-btn:focus-visible { outline: 3px solid ${C.mustard}; outline-offset: 2px; }
+        @media (prefers-reduced-motion: no-preference) { .fade-in { animation: fadeIn 0.45s ease both; } }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes spin { from { transform: rotate(0deg);} to { transform: rotate(360deg);} }
+        .field { border: 1px solid ${C.line}; border-radius: 10px; padding: 10px 12px; background: ${C.card}; font-size: 15px; width: 100%; }
+        .dest-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .chip-btn { border-radius: 999px; padding: 8px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+      `}</style>
+
+      {/* HERO */}
+      <header style={{ padding: "56px 20px 24px", maxWidth: 980, margin: "0 auto" }}>
+        <div className="ws" style={{ display: "flex", alignItems: "center", gap: 8, color: C.red, fontWeight: 600, letterSpacing: "0.14em", fontSize: 13, textTransform: "uppercase" }}>
+          <Plane size={16} strokeWidth={2.5} />
+          Guía para viajeros primerizos
+        </div>
+        <h1 className="fr" style={{ fontSize: "clamp(2.1rem, 5vw, 3.2rem)", fontWeight: 600, lineHeight: 1.05, marginTop: 14, color: C.navyDark }}>
+          Tu viaje, planeado de punta a punta.
+        </h1>
+        <p className="ws" style={{ marginTop: 14, fontSize: 17, color: C.inkSoft, maxWidth: 620 }}>
+          Destinos, visa, clima, hospedaje y presupuesto — todo en un solo itinerario, así sea un destino o varios.
+        </p>
+      </header>
+
+      {/* FORM */}
+      <form onSubmit={planear} style={{ maxWidth: 980, margin: "18px auto 0", padding: "0 20px" }}>
+        <div style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 18, boxShadow: "0 18px 40px -20px rgba(28,61,79,0.35)", overflow: "hidden" }}>
+          {/* stub superior */}
+          <div style={{ background: C.navy, color: C.paper, padding: "20px 24px", display: "flex", flexWrap: "wrap", gap: 20 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginRight: "auto" }}>
+              <Stamp size={18} />
+              <span className="mono" style={{ fontSize: 12, letterSpacing: "0.1em" }}>PASE MULTI-DESTINO</span>
+            </div>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 160 }}>
+              <span className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>PASAPORTE</span>
+              <input className="ws" value={pasaporte} onChange={(e) => setPasaporte(e.target.value)} placeholder="ej. Colombia"
+                style={{ background: "rgba(242,237,225,0.1)", border: `1px solid rgba(242,237,225,0.35)`, borderRadius: 8, padding: "7px 10px", color: C.paper, fontSize: 14 }} />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>DEL</span>
+              <input type="date" value={fechaInicio} onChange={(e) => setFechaInicio(e.target.value)} className="mono"
+                style={{ background: "rgba(242,237,225,0.1)", border: `1px solid rgba(242,237,225,0.35)`, borderRadius: 8, padding: "7px 10px", color: C.paper, fontSize: 13 }} />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>AL</span>
+              <input type="date" value={fechaFin} onChange={(e) => setFechaFin(e.target.value)} className="mono"
+                style={{ background: "rgba(242,237,225,0.1)", border: `1px solid rgba(242,237,225,0.35)`, borderRadius: 8, padding: "7px 10px", color: C.paper, fontSize: 13 }} />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 90 }}>
+              <span className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>VIAJEROS</span>
+              <input type="number" min={1} max={20} value={viajeros} onChange={(e) => setViajeros(e.target.value)} className="mono"
+                style={{ background: "rgba(242,237,225,0.1)", border: `1px solid rgba(242,237,225,0.35)`, borderRadius: 8, padding: "7px 10px", color: C.paper, fontSize: 13, width: "100%" }} />
+            </label>
+          </div>
+
+          {/* perforación */}
+          <div style={{ position: "relative", height: 0, borderTop: `2px dashed ${C.line}` }}>
+            <span className="ticket-notch" style={{ top: -13, left: 0 }} />
+            <span className="ticket-notch" style={{ top: -13, left: "100%" }} />
+          </div>
+
+          {/* destinos */}
+          <div style={{ padding: "20px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
+            {destinos.map((d, i) => (
+              <div key={i} className="dest-row">
+                <span className="fr" style={{ color: C.mustard, fontWeight: 700, fontSize: 18, minWidth: 22 }}>{i + 1}</span>
+                <MapPin size={18} color={C.inkSoft} style={{ flexShrink: 0 }} />
+                <input className="ws field" style={{ flex: "1 1 220px" }} value={d.nombre} onChange={(e) => actualizarDestino(i, "nombre", e.target.value)}
+                  placeholder={i === 0 ? "Ciudad o país, ej. Kioto, Japón" : "Otro destino de tu viaje"} />
+                <label className="ws" style={{ display: "flex", alignItems: "center", gap: 6, color: C.inkSoft, fontSize: 13.5 }}>
+                  <Moon size={14} />
+                  <input type="number" min={1} max={60} value={d.noches} onChange={(e) => actualizarDestino(i, "noches", e.target.value)}
+                    className="mono" style={{ width: 52, border: `1px solid ${C.line}`, borderRadius: 8, padding: "6px 8px", fontSize: 13.5 }} />
+                  noches
+                </label>
+                {destinos.length > 1 && (
+                  <button type="button" onClick={() => quitarDestino(i)} aria-label="Quitar destino"
+                    style={{ background: "none", border: "none", color: C.inkSoft, cursor: "pointer", padding: 6 }}>
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+            ))}
+
+            <button type="button" onClick={agregarDestino} disabled={destinos.length >= 5} className="ws chip-btn"
+              style={{ background: "none", border: `1px dashed ${C.line}`, color: C.navy, alignSelf: "flex-start", opacity: destinos.length >= 5 ? 0.5 : 1 }}>
+              <Plus size={14} /> Agregar destino
+            </button>
+
+            {/* hospedaje */}
+            <div style={{ marginTop: 6 }}>
+              <div className="ws" style={{ fontSize: 13, fontWeight: 600, color: C.inkSoft, marginBottom: 8 }}>Hospedaje preferido</div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {ALOJAMIENTO_OPCIONES.map(({ id, label, icon: Icon }) => (
+                  <button key={id} type="button" onClick={() => setAlojamiento(id)} className="ws chip-btn"
+                    style={{
+                      border: `1px solid ${alojamiento === id ? C.navy : C.line}`,
+                      background: alojamiento === id ? C.navy : "transparent",
+                      color: alojamiento === id ? C.paper : C.inkSoft,
+                    }}>
+                    <Icon size={14} /> {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* presupuesto + submit */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 10, flexWrap: "wrap", gap: 14 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="ws" style={{ fontSize: 13, fontWeight: 600, color: C.inkSoft }}>Presupuesto total (USD, opcional)</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, border: `1px solid ${C.line}`, borderRadius: 10, padding: "8px 12px", background: C.card }}>
+                  <Wallet size={15} color={C.inkSoft} />
+                  <input type="number" min={0} value={presupuestoTotal} onChange={(e) => setPresupuestoTotal(e.target.value)}
+                    placeholder="ej. 1500" className="mono" style={{ border: "none", background: "transparent", fontSize: 14, width: 120 }} />
+                </div>
+              </label>
+
+              <button type="submit" disabled={loading || destinos.every((d) => !d.nombre.trim())} className="ws"
+                style={{
+                  background: C.red, color: C.card, border: "none", borderRadius: 999, padding: "12px 24px",
+                  fontWeight: 600, fontSize: 15, cursor: loading ? "default" : "pointer",
+                  opacity: loading || destinos.every((d) => !d.nombre.trim()) ? 0.6 : 1,
+                  display: "flex", alignItems: "center", gap: 8,
+                }}>
+                {loading ? <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} /> : <Plane size={16} />}
+                {loading ? "Embarcando…" : "Planear viaje"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      {error && (
+        <div className="ws fade-in" style={{ maxWidth: 980, margin: "16px auto 0", padding: "0 20px" }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "flex-start", background: "#FBEAEA", border: `1px solid ${C.red}`, color: C.red, borderRadius: 12, padding: "12px 16px", fontSize: 14 }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+            {error}
+          </div>
+        </div>
+      )}
+
+      {/* RESUMEN DE PRESUPUESTO TOTAL */}
+      {resultados && resultados.some((r) => !r.error) && (
+        <section className="fade-in ws" style={{ maxWidth: 980, margin: "36px auto 0", padding: "0 20px" }}>
+          <div style={{
+            background: C.navy, color: C.paper, borderRadius: 16, padding: "18px 22px",
+            display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center", justifyContent: "space-between",
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Wallet size={20} color={C.mustard} />
+              <div>
+                <div className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>PRESUPUESTO ESTIMADO DEL VIAJE</div>
+                <div className="fr" style={{ fontSize: 24, fontWeight: 700 }}>${totalViaje.toLocaleString("es")} USD</div>
+              </div>
+            </div>
+            {tieneBudgetInput && (
+              <div style={{ textAlign: "right" }}>
+                <div className="mono" style={{ fontSize: 10.5, opacity: 0.75, letterSpacing: "0.08em" }}>
+                  {diferencia >= 0 ? "TE SOBRARÍAN" : "TE FALTARÍAN"}
+                </div>
+                <div className="fr" style={{ fontSize: 20, fontWeight: 700, color: diferencia >= 0 ? "#8FD19E" : "#F0A0A0" }}>
+                  ${Math.abs(diferencia).toLocaleString("es")} USD
+                </div>
+              </div>
+            )}
+            <div className="ws" style={{ fontSize: 12, opacity: 0.75, maxWidth: 260 }}>
+              Incluye alojamiento, comida y actividades. No incluye vuelos internacionales.
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* RESULTADOS POR DESTINO */}
+      {resultados && (
+        <section className="fade-in" style={{ maxWidth: 980, margin: "28px auto 0", padding: "0 20px" }}>
+          {resultados.length > 1 && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 22 }}>
+              {resultados.map((r, i) => (
+                <button key={i} type="button" className="ws tab-btn" onClick={() => setActiveTab(i)}
+                  style={{
+                    border: `1px solid ${i === activeTab ? C.navy : C.line}`,
+                    background: i === activeTab ? C.navy : "transparent",
+                    color: i === activeTab ? C.paper : C.inkSoft,
+                    borderRadius: 999, padding: "8px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer",
+                  }}>
+                  {r.error ? `⚠ ${r.destino_original}` : r.destino_formateado || r.destino_original}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activo?.error && (
+            <div className="ws" style={{ display: "flex", gap: 10, alignItems: "flex-start", background: "#FBEAEA", border: `1px solid ${C.red}`, color: C.red, borderRadius: 12, padding: "14px 16px", fontSize: 14 }}>
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              No pudimos planear "{activo.destino_original}". Probá escribirlo de otra forma.
+            </div>
+          )}
+
+          {activo && !activo.error && (() => {
+            const comidaTotal = num(activo.presupuesto?.comida_dia) * activo.noches * num(viajeros, 1);
+            const alojProm = (num(activo.hospedaje?.alojamiento_noche_min) + num(activo.hospedaje?.alojamiento_noche_max)) / 2;
+            const alojTotal = alojProm * activo.noches;
+            const actividadesTotal = num(activo.presupuesto?.actividades_total);
+            const subtotal = Math.max(alojTotal + comidaTotal + actividadesTotal, 1);
+            const pct = (x) => Math.round((x / subtotal) * 100);
+            const HospIcon = activo.hospedaje?.tipo_recomendado === "airbnb" ? Home : Building2;
+
+            return (
+              <>
+                <div className="mono" style={{ fontSize: 12, letterSpacing: "0.14em", color: C.inkSoft, textTransform: "uppercase" }}>Itinerario para</div>
+                <h2 className="fr" style={{ fontSize: "clamp(1.5rem, 3.5vw, 2rem)", color: C.navyDark, fontWeight: 600, marginTop: 4, marginBottom: 20 }}>
+                  {activo.destino_formateado} <span className="ws" style={{ fontSize: 15, color: C.inkSoft, fontWeight: 500 }}>· {activo.noches} noches</span>
+                </h2>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16, marginBottom: 20 }}>
+                  <div style={{
+                    background: VISA_STYLES[activo.visa?.estado]?.bg || "#FCF3DE",
+                    border: `1px solid ${VISA_STYLES[activo.visa?.estado]?.border || C.mustard}`,
+                    borderRadius: 14, padding: "16px 18px",
+                  }}>
+                    <div className="ws" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 14, color: VISA_STYLES[activo.visa?.estado]?.color || "#8A6A0E", marginBottom: 6 }}>
+                      <Stamp size={16} /> {VISA_STYLES[activo.visa?.estado]?.label || "Visa: consultar"}
+                    </div>
+                    <p className="ws" style={{ fontSize: 13.5, color: C.ink, margin: 0 }}>{activo.visa?.resumen}</p>
+                  </div>
+
+                  <div style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: "16px 18px" }}>
+                    <div className="ws" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 14, color: C.navy, marginBottom: 6 }}>
+                      <CloudSun size={16} /> Clima {activo.clima?.temperatura_aprox ? `· ${activo.clima.temperatura_aprox}` : ""}
+                    </div>
+                    <p className="ws" style={{ fontSize: 13.5, color: C.ink, margin: 0 }}>{activo.clima?.resumen}</p>
+                    {activo.clima?.recomendacion_equipaje && (
+                      <p className="ws" style={{ fontSize: 13, color: C.inkSoft, margin: "6px 0 0" }}>🎒 {activo.clima.recomendacion_equipaje}</p>
+                    )}
+                  </div>
+                </div>
+
+                {/* hospedaje + presupuesto */}
+                <div style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: "18px 20px", marginBottom: 30 }}>
+                  <div className="ws" style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 14, color: C.navy, marginBottom: 10 }}>
+                    <HospIcon size={16} /> Hospedaje sugerido: {activo.hospedaje?.tipo_recomendado === "airbnb" ? "Airbnb / alquiler" : "Hotel"}
+                  </div>
+                  <p className="ws" style={{ fontSize: 13.5, color: C.ink, margin: "0 0 14px" }}>{activo.hospedaje?.zona_recomendada}</p>
+                  <p className="ws" style={{ fontSize: 12.5, color: C.inkSoft, margin: "0 0 10px" }}>
+                    ~${activo.hospedaje?.alojamiento_noche_min}–${activo.hospedaje?.alojamiento_noche_max} USD / noche
+                  </p>
+
+                  <div style={{ height: 10, borderRadius: 999, overflow: "hidden", display: "flex", border: `1px solid ${C.line}` }}>
+                    <div style={{ width: `${pct(alojTotal)}%`, background: C.navy }} title="Alojamiento" />
+                    <div style={{ width: `${pct(comidaTotal)}%`, background: C.mustard }} title="Comida" />
+                    <div style={{ width: `${pct(actividadesTotal)}%`, background: C.red }} title="Actividades" />
+                  </div>
+                  <div className="ws" style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12, color: C.inkSoft, marginTop: 8 }}>
+                    <span><span style={{ display: "inline-block", width: 8, height: 8, background: C.navy, borderRadius: 2, marginRight: 5 }} />Alojamiento ~${Math.round(alojTotal)}</span>
+                    <span><span style={{ display: "inline-block", width: 8, height: 8, background: C.mustard, borderRadius: 2, marginRight: 5 }} />Comida ~${Math.round(comidaTotal)}</span>
+                    <span><span style={{ display: "inline-block", width: 8, height: 8, background: C.red, borderRadius: 2, marginRight: 5 }} />Actividades ~${Math.round(actividadesTotal)}</span>
+                  </div>
+                  <div className="fr" style={{ marginTop: 12, fontSize: 20, fontWeight: 700, color: C.navyDark }}>
+                    Total en {activo.destino_formateado?.split(",")[0]}: ${num(activo.presupuesto?.total_estimado).toLocaleString("es")} USD
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 28 }}>
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                      <Compass size={18} color={C.navy} />
+                      <h3 className="ws" style={{ fontWeight: 700, fontSize: 15, textTransform: "uppercase", letterSpacing: "0.06em", color: C.navy }}>Los 5 imprescindibles</h3>
+                    </div>
+                    <ol style={{ display: "flex", flexDirection: "column", gap: 12, padding: 0, listStyle: "none" }}>
+                      {activo.imprescindibles.map((lugar, i) => (
+                        <li key={i} style={{ background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: "14px 16px", display: "flex", gap: 14 }}>
+                          <span className="fr" style={{ fontSize: 22, fontWeight: 700, color: C.mustard, minWidth: 24 }}>{i + 1}</span>
+                          <div>
+                            <div className="ws" style={{ fontWeight: 600, fontSize: 15.5 }}>{lugar.nombre}</div>
+                            <div className="ws" style={{ fontSize: 14, color: C.inkSoft, marginTop: 3 }}>{lugar.descripcion}</div>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                      <Sparkles size={18} color={C.red} />
+                      <h3 className="ws" style={{ fontWeight: 700, fontSize: 15, textTransform: "uppercase", letterSpacing: "0.06em", color: C.red }}>Como lo viviría un local</h3>
+                    </div>
+                    <ol style={{ display: "flex", flexDirection: "column", gap: 12, padding: 0, listStyle: "none" }}>
+                      {activo.locales.map((lugar, i) => (
+                        <li key={i} style={{ position: "relative", background: C.card, border: `1px solid ${C.line}`, borderRadius: 14, padding: "14px 16px", display: "flex", gap: 14 }}>
+                          <div className="stamp mono" style={{ position: "absolute", top: -10, right: 10, border: `2px solid ${C.red}`, color: C.red, borderRadius: 999, width: 40, height: 40, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, background: C.card }}>
+                            {i + 1}/5
+                          </div>
+                          <div>
+                            <div className="ws" style={{ fontWeight: 600, fontSize: 15.5, paddingRight: 30 }}>{lugar.nombre}</div>
+                            <div className="ws" style={{ fontSize: 14, color: C.inkSoft, marginTop: 3 }}>{lugar.descripcion}</div>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </section>
+      )}
+
+      {/* GUÍA FIJA */}
+      <section style={{ maxWidth: 980, margin: "64px auto 0", padding: "0 20px" }}>
+        <div className="mono" style={{ fontSize: 12, letterSpacing: "0.14em", color: C.inkSoft, textTransform: "uppercase" }}>Antes de embarcar</div>
+        <h2 className="fr" style={{ fontSize: "clamp(1.5rem, 3.5vw, 2rem)", color: C.navyDark, fontWeight: 600, marginTop: 4, marginBottom: 24 }}>
+          Lo que nadie te explica la primera vez
+        </h2>
+
+        <div style={{ background: C.navy, borderRadius: 20, padding: "26px 24px", color: C.paper, marginBottom: 24 }}>
+          <h3 className="ws" style={{ fontWeight: 700, fontSize: 15, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
+            <Plane size={17} /> Cómo leer tu pase de abordar
+          </h3>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+            {BOARDING_PARTS.map(({ icon: Icon, label, text }, i) => (
+              <div key={i} style={{ display: "flex", gap: 10 }}>
+                <Icon size={18} color={C.mustard} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <div className="ws" style={{ fontWeight: 600, fontSize: 14.5 }}>{label}</div>
+                  <div className="ws" style={{ fontSize: 13.5, opacity: 0.82, marginTop: 2 }}>{text}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <h3 className="ws" style={{ fontWeight: 700, fontSize: 15, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 14, display: "flex", alignItems: "center", gap: 8, color: C.navy }}>
+            <Luggage size={18} /> Checklist para armar la maleta
+          </h3>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
+            {PACKING_TIPS.map((tip, i) => (
+              <div key={i} style={{ background: C.paperDark, border: `1px dashed ${C.line}`, borderRadius: 12, padding: "14px 16px" }}>
+                <div className="mono" style={{ fontSize: 11, color: C.red, fontWeight: 600, letterSpacing: "0.08em", marginBottom: 6 }}>{tip.tag}</div>
+                <div className="ws" style={{ fontSize: 14, color: C.ink }}>{tip.text}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="ws" style={{ display: "flex", gap: 8, alignItems: "flex-start", color: C.inkSoft, fontSize: 12.5, marginTop: 22 }}>
+          <CalendarRange size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+          La info de visa, clima y presupuesto es orientativa. Confirmá siempre requisitos y precios en fuentes oficiales antes de viajar.
+        </div>
+      </section>
+
+      <footer className="ws" style={{ textAlign: "center", padding: "48px 20px 40px", color: C.inkSoft, fontSize: 13 }}>
+        Hecho para que tu viaje salga bien. Buen vuelo ✈
+      </footer>
+    </div>
+  );
+}
+
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<TravelPlanner />);
+</script>
+
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./service-worker.js").catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>
