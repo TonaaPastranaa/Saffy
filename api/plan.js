@@ -12,6 +12,7 @@ module.exports = async (req, res) => {
 
   const { prompt } = req.body || {};
   if (!prompt) {
+    console.error("Falta el prompt. req.body recibido:", JSON.stringify(req.body));
     res.status(400).json({ error: "Falta el prompt" });
     return;
   }
@@ -32,8 +33,14 @@ module.exports = async (req, res) => {
     });
 
     const data = await response.json();
+
+    if (!response.ok) {
+      console.error("Anthropic respondió con error:", response.status, JSON.stringify(data));
+    }
+
     res.status(response.status).json(data);
   } catch (err) {
+    console.error("Excepción llamando a Anthropic:", err.message);
     res.status(500).json({ error: "Error llamando a la API de Anthropic" });
   }
 };
